@@ -1360,7 +1360,7 @@
     // ===== BACKEND CONFIG =====
     // الصق هنا رابط الـ Web App بتاع Google Apps Script (بينتهي بـ /exec).
     // لو سبته فاضي، الموقع بيشتغل محلياً على المتصفح بس (localStorage) للتجربة.
-    const BAKED_API_URL = "https://script.google.com/macros/s/AKfycbyaTUB8RGVVCGkJvNgOKN63Mi0smvtQ8IRiH6F6aFcV5LHsJF6gghY7erYvmZiapB9A/exec"; // اختياري: لو لصقت الرابط هنا مش هتحتاج ?api= ولا الإعداد من الصفحة
+    const BAKED_API_URL = "https://script.google.com/macros/s/AKfycbxjnttnpCzreph24s5pIDfW5P7WDJG3oadxQs3UZT-KYmM4Io-rbcV5J9BM3g-UUuzq/exec"; // اختياري: لو لصقت الرابط هنا مش هتحتاج ?api= ولا الإعداد من الصفحة
     let API_URL = BAKED_API_URL;
     try {
       const q = new URLSearchParams(location.search).get("api");
@@ -2222,11 +2222,9 @@
         renderTaskStatusStrip();
       }
       if (lookupTaskSel) {
-        const prevLookup = lookupTaskSel.value;
-        lookupTaskSel.innerHTML = memberTaskOptionsHtml;
-        if (prevLookup && tasks.some((t) => t.id === prevLookup)) {
-          lookupTaskSel.value = prevLookup;
-        }
+        const prevLookup = lookupTaskSel.value || "ALL";
+        lookupTaskSel.innerHTML = `<option value="ALL">📚 All my tasks (all cycles)</option>` + memberTaskOptionsHtml;
+        lookupTaskSel.value = prevLookup === "ALL" || tasks.some((t) => t.id === prevLookup) ? prevLookup : "ALL";
       }
       if (boardTaskSel) {
         boardTaskSel.innerHTML = taskOptionsHtml;
@@ -2436,6 +2434,83 @@
       input.type = input.type === "password" ? "text" : "password";
     }
 
+    // كل تاسكات العضو (كل الدورات، مفتوحة أو مقفولة) مع الفيدباك
+    async function lookupAllTasksGrades(codeRaw, resBox) {
+      let data = null;
+      if (API_URL) {
+        resBox.innerHTML = '<div class="text-center text-xs font-mono text-slate-400 p-5">⏳ Checking…</div>';
+        try {
+          const r = await api({ action: "gradeAll", code: codeRaw });
+          if (r.ok) data = r;
+          else if (r.error !== "invalid_code") {
+            showToast(r.error === "unknown_action" ? "Backend is the OLD version — deploy the new Code.gs" : "Server error: " + r.error, "✕");
+            resBox.innerHTML = "";
+            return;
+          }
+        } catch (e) { showToast("Network error — try again", "✕"); resBox.innerHTML = ""; return; }
+      } else {
+        const m = members.find((x) => x.code.toUpperCase() === codeRaw);
+        if (m) {
+          data = {
+            member: { name: m.name },
+            groups: [{
+              cycle: "Current cycle",
+              tasks: tasks.map((t) => {
+                const sb = submissions.find((x) => x.taskId === t.id && (x.memberCode === m.code || x.memberId === m.id));
+                return {
+                  id: t.id, title: t.title, closed: isTaskLocked(t), submitted: !!(sb && sb.driveLink), driveLink: sb?.driveLink || "",
+                  graded: !!sb && sb.score !== null && sb.score !== undefined && sb.score !== "",
+                  evaluator: sb?.evaluator || "", feedback: sb?.feedback || "", timestamp: sb?.timestamp || ""
+                };
+              })
+            }]
+          };
+        }
+      }
+      if (!data) {
+        resBox.innerHTML = `
+          <div class="bg-red-500/10 border border-red-500/40 rounded-xl p-5 text-center space-y-1">
+            <div class="text-sm font-extrabold text-red-400">✕ Invalid Secret Code</div>
+            <p class="text-xs text-slate-300">No Video Team member matches this Secret Code. Please verify the private code sent to you by the Board.</p>
+          </div>`;
+        return;
+      }
+      const card = (t) => {
+        const st = !t.submitted && !t.graded
+          ? ["NOT SUBMITTED", "bg-amber-500/20 text-amber-300 border-amber-500/30"]
+          : t.graded ? ["REVIEWED ✓", "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"]
+          : ["PENDING REVIEW ⏳", "bg-canvas-blue/15 text-canvas-blue border-canvas-blue/30"];
+        return `
+          <div class="bg-canvas-panel border ${t.graded ? "border-canvas-gold/50" : "border-canvas-border"} rounded-xl p-4 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-sm font-bold text-white">${escSession(t.title)}</span>
+                <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded ${t.closed ? "bg-red-500/15 text-red-400 border border-red-500/30" : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"}">${t.closed ? "🔒 CLOSED" : "🟢 OPEN"}</span>
+              </div>
+              <span class="font-mono text-[10px] font-bold px-2 py-0.5 rounded border ${st[1]}">${st[0]}</span>
+            </div>
+            <div class="text-[11px] font-mono text-slate-400">Reviewed by: <span class="text-canvas-gold">${escSession(t.evaluator || "Pending Board Review")}</span>${t.timestamp ? " • Submitted: " + escSession(t.timestamp) : ""}</div>
+            <div class="bg-canvas-bg border border-canvas-border rounded-lg p-3">
+              <div class="text-[10px] font-mono uppercase text-canvas-blue font-bold mb-1">Board Feedback</div>
+              <p class="text-xs text-slate-200 leading-relaxed whitespace-pre-line">${t.feedback ? escSession(t.feedback) : "No feedback yet — awaiting Board evaluation."}</p>
+            </div>
+            ${t.driveLink && /^https?:\/\//i.test(t.driveLink) && t.driveLink !== "1" ? `<a href="${escSession(t.driveLink)}" target="_blank" rel="noopener noreferrer" class="inline-block font-mono text-[11px] font-bold text-canvas-blue hover:underline">Open submitted Drive link ↗</a>` : ""}
+          </div>`;
+      };
+      resBox.innerHTML = `
+        <div class="space-y-4">
+          <div class="bg-canvas-bg border-2 border-canvas-gold rounded-2xl p-4">
+            <div class="text-xs font-mono text-slate-400">VERIFIED VIDEO TEAM MEMBER</div>
+            <div class="text-lg font-extrabold text-white">${escSession(data.member.name)}</div>
+          </div>
+          ${data.groups.filter((g) => g.tasks.length).map((g) => `
+            <div class="space-y-2">
+              <div class="font-mono text-[11px] font-bold uppercase text-canvas-gold">${g.archived ? "🗄" : "📆"} ${escSession(g.cycle)}</div>
+              ${g.tasks.map(card).join("")}
+            </div>`).join("") || `<div class="text-center text-xs font-mono text-slate-400 p-5">No tasks yet.</div>`}
+        </div>`;
+    }
+
     async function lookupSingleTaskGrade() {
       const taskId = document.getElementById("lookupTaskSelect")?.value;
       const codeRaw = document.getElementById("lookupMemberCodeInput")?.value.trim().toUpperCase();
@@ -2446,6 +2521,8 @@
         showToast("Please enter your private Secret Code", "!");
         return;
       }
+
+      if (taskId === "ALL") { await lookupAllTasksGrades(codeRaw, resBox); return; }
 
       let member = null, task = null, sub = null;
       if (API_URL) {
