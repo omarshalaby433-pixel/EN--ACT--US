@@ -904,7 +904,12 @@
               </div>
 
               <div class="flex flex-wrap items-center gap-2">
-                <label class="text-xs font-mono text-slate-400">Sort By:</label>
+                <label class="text-xs font-mono text-slate-400">Ranking:</label>
+                <select id="rankingScopeSelector" onchange="window.__arcFailed=false;renderBoardRankingsDashboard()" class="bg-canvas-bg border border-canvas-blue rounded-xl px-3 py-2 text-xs font-bold text-white focus:outline-none">
+                  <option value="CYCLE">📆 This cycle (month)</option>
+                  <option value="TOTAL">🏆 Total (all cycles)</option>
+                </select>
+                <label id="rankingSortLabel" class="text-xs font-mono text-slate-400">Sort By:</label>
                 <select id="rankingSortSelector" onchange="renderBoardRankingsDashboard()" class="bg-canvas-bg border border-canvas-gold rounded-xl px-3 py-2 text-xs font-bold text-white focus:outline-none">
                 </select>
                 <button onclick="exportRankingsExcel()" class="bg-canvas-gold hover:bg-amber-400 text-canvas-bg font-extrabold text-xs px-3.5 py-2 rounded-xl transition shadow">
@@ -3987,11 +3992,112 @@
       }
     }
 
+    // ===== TOTAL RANKING (all cycles) =====
+    function totalsReady() {
+      return !API_URL || archivesIndex.every((a) => archiveCache[a.id]);
+    }
+
+    async function ensureArchivesLoaded() {
+      if (!API_URL || !boardPasswordSession || totalsReady() || window.__arcLoading || window.__arcFailed) return;
+      window.__arcLoading = true;
+      try {
+        for (const a of archivesIndex) await getArchive(a.id);
+      } catch (e) {
+        window.__arcFailed = true;
+      } finally {
+        window.__arcLoading = false;
+      }
+      renderBoardRankingsDashboard();
+    }
+
+    function currentCycleHasScores() {
+      const sub = submissions.some((x) => x.score !== null && x.score !== undefined && x.score !== "");
+      const ps = Object.keys(pillarScores).some((c) => Object.values(pillarScores[c] || {}).some((v) => v !== null && v !== undefined && v !== ""));
+      return sub || ps;
+    }
+
+    // Sum of the 45% shares across all closed cycles (+ the current cycle once it has scores). Rank by the sum, then by the average %.
+    function computeTotalRows() {
+      const cols = [];
+      archivesIndex.forEach((a) => { if (archiveCache[a.id]) cols.push({ title: a.name, snap: archiveCache[a.id] }); });
+      if (currentCycleHasScores() || !cols.length) {
+        cols.push({ title: (cycle.name || "Current") + " (current)", snap: { tasks, members, submissions, pillarScores, pillarSubColumns } });
+      }
+      const people = {};
+      cols.forEach((c, ci) => {
+        rankedStats(c.snap).forEach((st) => {
+          const m = (c.snap.members || []).find((x) => x.code === st.code) || {};
+          const key = m.id || st.name;
+          people[key] = people[key] || { key, name: st.name, pct: [], share: [] };
+          people[key].name = st.name;
+          people[key].pct[ci] = st.weightedTotalPct100;
+          people[key].share[ci] = st.videoShare45;
+        });
+      });
+      const rows = Object.values(people).map((p) => {
+        const got = p.pct.filter((v) => v !== undefined);
+        const avg = got.length ? got.reduce((a, b) => a + b, 0) / got.length : 0;
+        const sum = p.share.filter((v) => v !== undefined).reduce((a, b) => a + b, 0);
+        return { ...p, avg: Number(avg.toFixed(2)), sum: Number(sum.toFixed(2)), n: got.length };
+      }).sort((a, b) => b.sum - a.sum || b.avg - a.avg || a.name.localeCompare(b.name));
+      rows.forEach((r, i) => { r.rank = i + 1; });
+      return { cols, rows };
+    }
+
+    function renderTotalRankings(podium, thead, tbody) {
+      ensureArchivesLoaded();
+      if (!totalsReady()) {
+        podium.innerHTML = "";
+        thead.innerHTML = "";
+        tbody.innerHTML = window.__arcFailed
+          ? `<tr><td class="py-4 px-4 text-xs font-mono text-red-400">✕ Could not load the archived cycles. Press 🔄 Sync and try again.</td></tr>`
+          : `<tr><td class="py-4 px-4 text-xs font-mono text-slate-400">⏳ Loading all cycles…</td></tr>`;
+        return;
+      }
+      const { cols, rows } = computeTotalRows();
+      const medals = ["🥇 RANK #1", "🥈 RANK #2", "🥉 RANK #3"];
+      const borderColors = ["border-canvas-gold", "border-canvas-blue/60", "border-amber-600/60"];
+      podium.innerHTML = rows.slice(0, 3).map((r, i) => `
+        <div class="bg-canvas-panel border-2 ${borderColors[i]} rounded-2xl p-5 space-y-3 shadow-xl">
+          <span class="font-mono text-xs font-black px-2.5 py-1 rounded bg-canvas-gold text-canvas-bg">${medals[i]}</span>
+          <div class="text-lg font-extrabold text-white">${escSession(r.name)}</div>
+          <div class="bg-canvas-bg border border-canvas-border rounded-xl p-3 flex items-center justify-between">
+            <span class="text-xs text-slate-400">Total (${cols.length} cycle${cols.length === 1 ? "" : "s"})</span>
+            <span class="font-mono text-sm font-black text-emerald-400">${r.sum} • avg ${r.avg}%</span>
+          </div>
+        </div>`).join("");
+      thead.innerHTML = `
+        <tr>
+          <th class="py-3 px-4 font-mono">Total Rank</th>
+          <th class="py-3 px-4">Member Name</th>
+          ${cols.map((c) => `<th class="py-3 px-4 font-mono">${escSession(c.title)} (%)</th>`).join("")}
+          <th class="py-3 px-4 font-mono text-emerald-400">Sum of 45% shares</th>
+          <th class="py-3 px-4 font-mono text-canvas-gold">Average %</th>
+        </tr>`;
+      tbody.innerHTML = rows.map((r) => `
+        <tr class="hover:bg-canvas-elevated/50 transition">
+          <td class="py-3 px-4 font-mono font-black text-sm ${r.rank <= 3 ? "text-canvas-gold" : "text-slate-400"}">#${r.rank}</td>
+          <td class="py-3 px-4 font-bold text-white">${escSession(r.name)}</td>
+          ${cols.map((c, ci) => `<td class="py-3 px-4 font-mono">${r.pct[ci] === undefined ? "—" : r.pct[ci] + "%"}</td>`).join("")}
+          <td class="py-3 px-4 font-mono font-extrabold text-emerald-400">${r.sum}</td>
+          <td class="py-3 px-4 font-mono font-extrabold text-canvas-gold">${r.avg}%</td>
+        </tr>`).join("");
+    }
+
     function renderBoardRankingsDashboard() {
       const podium = document.getElementById("rankingsTop3Podium");
       const thead = document.getElementById("rankingsTableHead");
       const tbody = document.getElementById("rankingsTableBody");
       if (!podium || !thead || !tbody) return;
+
+      const scope = document.getElementById("rankingScopeSelector")?.value || "CYCLE";
+      document.getElementById("rankingSortLabel")?.classList.toggle("hidden", scope === "TOTAL");
+      document.getElementById("rankingSortSelector")?.classList.toggle("hidden", scope === "TOTAL");
+      if (scope === "TOTAL") { renderTotalRankings(podium, thead, tbody); return; }
+      ensureArchivesLoaded();
+      const totalInfo = totalsReady() ? computeTotalRows() : null;
+      const totalRankById = {};
+      if (totalInfo) totalInfo.rows.forEach((r) => { totalRankById[r.key] = r.rank; });
 
       const sortMode = document.getElementById("rankingSortSelector")?.value || "OVERALL";
       const stats = calculateAllMemberStats();
@@ -4056,12 +4162,13 @@
 
       thead.innerHTML = `
         <tr>
-          <th class="py-3 px-4 font-mono">Rank</th>
+          <th class="py-3 px-4 font-mono">Rank (this cycle)</th>
           <th class="py-3 px-4 font-mono">Code</th>
           <th class="py-3 px-4">Member Name</th>
           <th class="py-3 px-4 font-mono text-canvas-gold">Selected Metric</th>
           <th class="py-3 px-4 font-mono text-white">Total Video (100%)</th>
           <th class="py-3 px-4 font-mono text-emerald-400">Official Share (45%)</th>
+          <th class="py-3 px-4 font-mono text-canvas-blue">Total Rank (all cycles)</th>
         </tr>
       `;
 
@@ -4085,6 +4192,7 @@
                 <span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 mr-1.5">Overall #${m.overallRank}</span>
                 ${m.videoShare45}% / 45%
               </td>
+              <td class="py-3 px-4 font-mono font-black text-canvas-blue">${totalInfo ? "#" + (totalRankById[(members.find((x) => x.code === m.code) || {}).id || m.name] || "—") : "…"}</td>
             </tr>
           `;
         })
@@ -4545,8 +4653,17 @@
         "Private Secret Code",
         "Total Video Score (100%)",
         "Official Video Share (45%)",
+        "Total Rank (all cycles)",
+        "Sum of 45% shares (all cycles)",
         ...FIXED_PILLARS.map((p) => `${p.title} (${p.weight100}%)`)
       ];
+      const totalInfo = totalsReady() ? computeTotalRows() : null;
+      const totalOf = (code) => {
+        if (!totalInfo) return ["", ""];
+        const id = (members.find((x) => x.code === code) || {}).id;
+        const r = totalInfo.rows.find((x) => x.key === id);
+        return r ? ["#" + r.rank, r.sum] : ["", ""];
+      };
 
       const rows = sorted.map((st) => [
         `#${st.overallRank}`,
@@ -4554,6 +4671,7 @@
         st.code,
         `${st.weightedTotalPct100}%`,
         `${st.videoShare45}%`,
+        ...totalOf(st.code),
         ...FIXED_PILLARS.map((p) => `${st.pillarTotals[p.id].earnedOf100}% (${st.pillarTotals[p.id].rawSum}/${st.pillarTotals[p.id].maxSum})`)
       ]);
 
