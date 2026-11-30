@@ -1340,6 +1340,7 @@
     let members = [];
     let submissions = [];
     let sessions = [];            // مواعيد السيشنز: {id,title,dateISO,driveLink,note}
+    let pastTasks = [];           // تاسكات الدورات القديمة (مقفولة، للعرض بس)
     let sessionFeedbacks = [];    // فيدباك السيشنز المجهول — بيتحمل للبورد بس
     let editingSessionId = null;
     let memories = [];            // ألبومات الذكريات: {id,title,dateISO,driveLink,coverLink,note}
@@ -1360,7 +1361,7 @@
     // ===== BACKEND CONFIG =====
     // الصق هنا رابط الـ Web App بتاع Google Apps Script (بينتهي بـ /exec).
     // لو سبته فاضي، الموقع بيشتغل محلياً على المتصفح بس (localStorage) للتجربة.
-    const BAKED_API_URL = "https://script.google.com/macros/s/AKfycbxjnttnpCzreph24s5pIDfW5P7WDJG3oadxQs3UZT-KYmM4Io-rbcV5J9BM3g-UUuzq/exec"; // اختياري: لو لصقت الرابط هنا مش هتحتاج ?api= ولا الإعداد من الصفحة
+    const BAKED_API_URL = "https://script.google.com/macros/s/AKfycbz4qemDV5W84YKPs_J0oPtY1kkOIypeW41lHHVl3fO4N5LQ1iTwZeguILw1G62xqy9j/exec"; // اختياري: لو لصقت الرابط هنا مش هتحتاج ?api= ولا الإعداد من الصفحة
     let API_URL = BAKED_API_URL;
     try {
       const q = new URLSearchParams(location.search).get("api");
@@ -1422,7 +1423,7 @@
           pillarSubColumns[p.id] = JSON.parse(JSON.stringify(initialPillarSubColumns[p.id] || []));
         }
       });
-      if (!tasks.some((t) => t.id === activeSubmitTaskId)) activeSubmitTaskId = tasks[0]?.id || "TASK-01";
+      if (!allSubmitTasks().some((t) => t.id === activeSubmitTaskId)) activeSubmitTaskId = allSubmitTasks().slice(-1)[0]?.id || "TASK-01";
       if (!tasks.some((t) => t.id === activeBoardGradeTaskId)) activeBoardGradeTaskId = tasks[0]?.id || "TASK-01";
     }
 
@@ -1439,6 +1440,7 @@
           members = st.members || [];
           submissions = st.submissions || [];
           sessions = st.sessions || [];
+          pastTasks = st.pastTasks || [];
           memories = st.memories || [];
           pillarSubColumns = {};
           pillarScores = {};
@@ -1477,7 +1479,8 @@
 
     // الديفولت عند فتح الموقع: آخر تاسك في القايمة (مفتوح أو مقفول). العضو يقدر يختار أي تاسك تاني من القايمة.
     function pickDefaultOpenTask() {
-      if (tasks.length) activeSubmitTaskId = tasks[tasks.length - 1].id;
+      const all = allSubmitTasks();
+      if (all.length) activeSubmitTaskId = all[all.length - 1].id;
     }
 
     function resetToDefaults() {
@@ -1545,7 +1548,7 @@
       const st = r.state;
       seedDefaultTasks = !st.configured;
       tasks = st.tasks || [];
-      cycle = st.cycle || cycle; cycleNo = cycle.no || 1; archivesIndex = st.archivesIndex || [];
+      cycle = st.cycle || cycle; cycleNo = cycle.no || 1; archivesIndex = st.archivesIndex || []; rebuildPastTasks();
       members = st.members || [];
       submissions = st.submissions || [];
           sessions = st.sessions || [];
@@ -2108,8 +2111,27 @@
       renderSessions();
     }
 
+    // كل التاسكات اللي العضو يشوفها: الدورات القديمة (مقفولة) ثم الدورة الحالية
+    function allSubmitTasks() {
+      return pastTasks.concat(tasks);
+    }
+
+    function taskLabel(t) {
+      return (t.archived ? t.cycle + " — " : "") + t.title;
+    }
+
+    function rebuildPastTasks() {
+      pastTasks = [];
+      archivesIndex.forEach((a) => {
+        (a.taskList || []).forEach((t) => {
+          pastTasks.push({ id: "ARC:" + a.id + ":" + t.id, title: t.title, brief: t.brief || "", deadlineISO: t.deadlineISO || "", cycle: a.name, archived: true, forceLocked: true, maxScore: TASK_MAX_TOTAL });
+        });
+      });
+    }
+
     function getActiveSubmitTask() {
-      return tasks.find((t) => t.id === activeSubmitTaskId) || tasks[0];
+      const all = allSubmitTasks();
+      return all.find((t) => t.id === activeSubmitTaskId) || all[all.length - 1];
     }
 
     function isTaskLocked(task) {
@@ -2223,8 +2245,10 @@
       }
       if (lookupTaskSel) {
         const prevLookup = lookupTaskSel.value || "ALL";
-        lookupTaskSel.innerHTML = `<option value="ALL">📚 All my tasks (all cycles)</option>` + memberTaskOptionsHtml;
-        lookupTaskSel.value = prevLookup === "ALL" || tasks.some((t) => t.id === prevLookup) ? prevLookup : "ALL";
+        const escL = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        lookupTaskSel.innerHTML = `<option value="ALL">📚 All my tasks &amp; feedback (all cycles)</option>` +
+          allSubmitTasks().map((t) => `<option value="${escL(t.id)}">${escL(taskLabel(t))}</option>`).join("");
+        lookupTaskSel.value = prevLookup === "ALL" || allSubmitTasks().some((t) => t.id === prevLookup) ? prevLookup : "ALL";
       }
       if (boardTaskSel) {
         boardTaskSel.innerHTML = taskOptionsHtml;
@@ -2288,12 +2312,12 @@
     function renderTaskStatusStrip() {
       const sel = document.getElementById("submitTaskSelect");
       if (!sel) return;
-      const sig = activeSubmitTaskId + "|" + tasks.map((t) => t.id + ":" + t.title + ":" + (isTaskLocked(t) ? 1 : 0)).join(",");
+      const sig = activeSubmitTaskId + "|" + allSubmitTasks().map((t) => t.id + ":" + t.title + ":" + (isTaskLocked(t) ? 1 : 0)).join(",");
       if (sig === _stripSig) return;
       _stripSig = sig;
       const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      sel.innerHTML = tasks.map((t) =>
-        `<option value="${esc(t.id)}">${isTaskLocked(t) ? "🔒 CLOSED" : "🟢 OPEN"} — ${esc(t.title)}</option>`
+      sel.innerHTML = allSubmitTasks().map((t) =>
+        `<option value="${esc(t.id)}">${isTaskLocked(t) ? "🔒 CLOSED" : "🟢 OPEN"} — ${esc(taskLabel(t))}</option>`
       ).join("");
       sel.value = activeSubmitTaskId;
     }
@@ -2435,7 +2459,7 @@
     }
 
     // كل تاسكات العضو (كل الدورات، مفتوحة أو مقفولة) مع الفيدباك
-    async function lookupAllTasksGrades(codeRaw, resBox) {
+    async function lookupAllTasksGrades(codeRaw, resBox, taskKey) {
       let data = null;
       if (API_URL) {
         resBox.innerHTML = '<div class="text-center text-xs font-mono text-slate-400 p-5">⏳ Checking…</div>';
@@ -2474,6 +2498,11 @@
             <p class="text-xs text-slate-300">No Video Team member matches this Secret Code. Please verify the private code sent to you by the Board.</p>
           </div>`;
         return;
+      }
+      if (taskKey && taskKey !== "ALL") {
+        data.groups = data.groups
+          .map((g) => ({ ...g, tasks: g.tasks.filter((t) => (g.archived ? "ARC:" + g.archiveId + ":" + t.id : t.id) === taskKey) }))
+          .filter((g) => g.tasks.length);
       }
       const card = (t) => {
         const st = !t.submitted && !t.graded
@@ -2522,7 +2551,7 @@
         return;
       }
 
-      if (taskId === "ALL") { await lookupAllTasksGrades(codeRaw, resBox); return; }
+      await lookupAllTasksGrades(codeRaw, resBox, taskId); return;
 
       let member = null, task = null, sub = null;
       if (API_URL) {
@@ -2637,7 +2666,7 @@
           memories = st.memories || [];
           pillarScores = st.pillarScores || {};
           pillarSubColumns = st.pillarSubColumns || {};
-          cycle = st.cycle || cycle; cycleNo = cycle.no || 1; archivesIndex = st.archivesIndex || []; archiveCache = {};
+          cycle = st.cycle || cycle; cycleNo = cycle.no || 1; archivesIndex = st.archivesIndex || []; rebuildPastTasks(); archiveCache = {};
           applyDefaultsAfterLoad();
           boardUnlocked = true;
           if (!st.configured) { syncDirty = true; flushToServer(); } // أول مرة: نكتب الإعدادات الافتراضية في الشيت
