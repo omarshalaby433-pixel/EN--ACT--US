@@ -419,11 +419,9 @@
           <!-- 2. Select Member Name ONLY (Secret Code is completely hidden) -->
           <div>
             <label class="block text-xs font-mono uppercase tracking-wider text-slate-300 mb-1.5">
-              1. Select Your Name <span class="text-canvas-gold">*</span>
+              1. Enter Your Private Secret Code <span class="text-canvas-gold">*</span>
             </label>
-            <select id="submitMemberDropdown" onchange="handleSubmitMemberDropdown(this.value)" class="w-full bg-canvas-bg border border-canvas-border focus:border-canvas-gold rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white focus:outline-none">
-              <option value="">Choose your name...</option>
-            </select>
+            <input id="submitCodeInput" type="password" autocomplete="off" oninput="handleSubmitCodeInput()" placeholder="e.g. VID-1234" class="w-full bg-canvas-bg border border-canvas-border focus:border-canvas-gold rounded-xl px-3.5 py-2.5 text-sm font-mono font-bold text-canvas-gold uppercase focus:outline-none" />
           </div>
         </div>
 
@@ -432,7 +430,7 @@
           <div class="flex items-center gap-2.5">
             <span class="w-6 h-6 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xs font-bold">✓</span>
             <div>
-              <span class="text-xs text-slate-400">Selected Member:</span>
+              <span class="text-xs text-slate-400">Verified Member:</span>
               <strong id="verifiedMemberName" class="text-sm font-bold text-white ml-1">—</strong>
             </div>
           </div>
@@ -756,6 +754,9 @@
             <button id="btab-cycles" onclick="switchBoardTab('cycles')" class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-300 hover:text-white transition">
               📚 7. Cycles &amp; Archive
             </button>
+            <button id="btab-teams" onclick="switchBoardTab('teams')" class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-300 hover:text-white transition">
+              👥 8. Teams
+            </button>
             <button onclick="exportEverythingMasterExcel()" class="px-3 py-1.5 rounded-lg text-xs font-mono font-bold bg-emerald-500/20 hover:bg-emerald-500 hover:text-canvas-bg text-emerald-400 border border-emerald-500/40 transition flex items-center gap-1" title="Export All Data (Tasks, Drive Links, Evaluations & Rankings) to Excel">
               <span>⬇ Export All (Excel)</span>
             </button>
@@ -1044,6 +1045,27 @@
         <!-- =============================================================
              BOARD SUB-TAB 6: SECURITY (PASSWORD CHANGE) & GOOGLE SHEETS SYNC
              ============================================================= -->
+        <div id="bpanel-teams" class="hidden space-y-5">
+          <div class="bg-canvas-panel border border-canvas-border rounded-2xl p-4 sm:p-6 space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-canvas-border pb-4">
+              <div>
+                <span class="font-mono text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-canvas-gold/15 text-canvas-gold border border-canvas-gold/30">TEAMS</span>
+                <h3 class="text-base sm:text-lg font-extrabold text-white mt-1">👥 Teams, Team Evaluation &amp; Feedback</h3>
+                <p class="text-xs text-slate-400">Create teams, name them, add members, evaluate each team, and write feedback for the whole team (team code) and for each member's performance in the team (member code). Scores stay Board-only.</p>
+              </div>
+              <div class="flex flex-wrap items-end gap-2">
+                <div>
+                  <label class="block text-[10px] font-mono text-slate-400 mb-1">Number of teams</label>
+                  <input id="teamCountInput" type="number" min="0" max="30" value="0" class="w-24 bg-canvas-bg border border-canvas-gold/40 focus:border-canvas-gold rounded-xl px-3 py-2 text-xs font-mono font-bold text-white focus:outline-none" />
+                </div>
+                <button onclick="setTeamCount()" class="bg-canvas-gold hover:bg-amber-400 text-canvas-bg font-extrabold text-xs px-4 py-2.5 rounded-xl transition">Set Teams</button>
+                <button onclick="exportTeamsExcel()" class="bg-emerald-500 hover:bg-emerald-400 text-canvas-bg font-extrabold text-xs px-4 py-2.5 rounded-xl transition">⬇ Export Teams (Excel)</button>
+              </div>
+            </div>
+            <div id="teamsList" class="grid grid-cols-1 xl:grid-cols-2 gap-4"></div>
+          </div>
+        </div>
+
         <div id="bpanel-cycles" class="hidden space-y-5">
           <div class="bg-canvas-bg border border-canvas-border rounded-2xl p-5 space-y-3">
             <div class="text-xs font-mono font-bold uppercase text-canvas-gold">📆 Current evaluation cycle</div>
@@ -1340,6 +1362,9 @@
     let members = [];
     let submissions = [];
     let sessions = [];            // مواعيد السيشنز: {id,title,dateISO,driveLink,note}
+    let attendance = {};          // {sessionId:{memberId:'P'|'A'}} — للبورد بس
+    let openAttendance = new Set();
+    let teams = [];               // التيمز: {id,name,code,memberIds,score,feedback,memberFeedback,evaluator}
     let pastTasks = [];           // تاسكات الدورات القديمة (مقفولة، للعرض بس)
     let sessionFeedbacks = [];    // فيدباك السيشنز المجهول — بيتحمل للبورد بس
     let editingSessionId = null;
@@ -1361,7 +1386,7 @@
     // ===== BACKEND CONFIG =====
     // الصق هنا رابط الـ Web App بتاع Google Apps Script (بينتهي بـ /exec).
     // لو سبته فاضي، الموقع بيشتغل محلياً على المتصفح بس (localStorage) للتجربة.
-    const BAKED_API_URL = "https://script.google.com/macros/s/AKfycbz4qemDV5W84YKPs_J0oPtY1kkOIypeW41lHHVl3fO4N5LQ1iTwZeguILw1G62xqy9j/exec"; // اختياري: لو لصقت الرابط هنا مش هتحتاج ?api= ولا الإعداد من الصفحة
+    const BAKED_API_URL = "https://script.google.com/macros/s/AKfycbxvSGrJmPHL-0wb1K1L_fGqL7ucTHGDo00ZAi0Ryjd6v6waG1WMkDcHadRwWXqe0eww/exec"; // اختياري: لو لصقت الرابط هنا مش هتحتاج ?api= ولا الإعداد من الصفحة
     let API_URL = BAKED_API_URL;
     try {
       const q = new URLSearchParams(location.search).get("api");
@@ -1460,7 +1485,7 @@
           if (raw) {
             const p = JSON.parse(raw);
             tasks = p.tasks || []; pillarSubColumns = p.pillarSubColumns || {}; members = p.members || [];
-            submissions = p.submissions || []; pillarScores = p.pillarScores || {}; sessions = p.sessions || []; memories = p.memories || [];
+            submissions = p.submissions || []; pillarScores = p.pillarScores || {}; sessions = p.sessions || []; memories = p.memories || []; teams = p.teams || []; attendance = p.attendance || {};
             boardPassword = p.boardPassword || "2026";
           }
         } catch (e) {}
@@ -1498,7 +1523,7 @@
     function saveState() {
       if (!API_URL) {
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks, pillarSubColumns, members, submissions, pillarScores, sessions, memories, boardPassword }));
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ tasks, pillarSubColumns, members, submissions, pillarScores, sessions, memories, teams, attendance, boardPassword }));
         } catch (e) {}
         return;
       }
@@ -1518,7 +1543,7 @@
           action: "boardSave",
           password: boardPasswordSession,
           cycleNo,
-          state: { tasks, pillarSubColumns, members, submissions, pillarScores, sessions, memories }
+          state: { tasks, pillarSubColumns, members, submissions, pillarScores, sessions, memories, teams, attendance }
         });
         if (!r.ok) throw new Error(r.error);
         // نعتمد التسليمات المدموجة (ممكن أعضاء سلّموا في الوقت ده) بدون إعادة رسم
@@ -1553,6 +1578,8 @@
       submissions = st.submissions || [];
           sessions = st.sessions || [];
           sessionFeedbacks = st.feedbacks || [];
+          teams = st.teams || [];
+          attendance = st.attendance || {};
           memories = st.memories || [];
       pillarScores = st.pillarScores || {};
       if (st.pillarSubColumns && Object.keys(st.pillarSubColumns).length) pillarSubColumns = st.pillarSubColumns;
@@ -1608,7 +1635,96 @@
       return new Date(y, (m || 1) - 1, d || 1);
     }
 
+    // ===== ATTENDANCE (Board only) =====
     function renderSessions() {
+      renderSessionsBase();
+      openAttendance.forEach((id) => {
+        const box = document.getElementById("att-view-" + id);
+        if (boardUnlocked && box) { box.classList.remove("hidden"); renderAttendancePanel(id); }
+        else openAttendance.delete(id);
+      });
+    }
+
+    function toggleAttendancePanel(sid) {
+      const box = document.getElementById("att-view-" + sid);
+      if (!box || !boardUnlocked) return;
+      if (openAttendance.has(sid)) {
+        openAttendance.delete(sid);
+        box.classList.add("hidden");
+        box.innerHTML = "";
+      } else {
+        openAttendance.add(sid);
+        box.classList.remove("hidden");
+        renderAttendancePanel(sid);
+      }
+    }
+
+    function renderAttendancePanel(sid) {
+      const box = document.getElementById("att-view-" + sid);
+      if (!box) return;
+      const a = attendance[sid] || {};
+      let p = 0, ab = 0;
+      members.forEach((m) => { if (a[m.id] === "P") p++; else if (a[m.id] === "A") ab++; });
+      const e = escSession;
+      box.innerHTML = `
+        <div class="bg-canvas-panel border border-emerald-500/30 rounded-xl p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="font-mono text-[11px] font-bold uppercase text-emerald-400">📋 Attendance — <span class="text-emerald-400">✓ ${p}</span> • <span class="text-red-400">✕ ${ab}</span> • ${members.length - p - ab} unmarked</div>
+            <div class="flex flex-wrap gap-1.5">
+              <button onclick="markAllAttendance('${e(sid)}','P',false)" class="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500 hover:text-canvas-bg transition">✓ All present</button>
+              <button onclick="markAllAttendance('${e(sid)}','A',true)" class="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg bg-red-500/15 text-red-400 border border-red-500/30 hover:bg-red-500 hover:text-white transition">✕ Unmarked → absent</button>
+              <button onclick="clearAttendance('${e(sid)}')" class="font-mono text-[11px] font-bold px-2.5 py-1 rounded-lg text-slate-300 border border-canvas-border hover:text-white transition">Clear</button>
+            </div>
+          </div>
+          ${members.length ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            ${members.map((m) => {
+              const st = a[m.id];
+              return `<div class="flex items-center justify-between gap-2 bg-canvas-bg border ${st === "P" ? "border-emerald-500/50" : st === "A" ? "border-red-500/50" : "border-canvas-border"} rounded-lg px-3 py-1.5">
+                <div class="min-w-0"><span class="text-xs font-bold text-white">${e(m.name)}</span> <span class="font-mono text-[10px] text-slate-500">${e(m.code)}</span></div>
+                <div class="flex gap-1 shrink-0">
+                  <button onclick="setAttendance('${e(sid)}','${e(m.id)}','P')" class="w-8 h-8 rounded-lg font-black text-sm transition ${st === "P" ? "bg-emerald-500 text-canvas-bg" : "bg-canvas-panel border border-canvas-border text-slate-500 hover:text-emerald-400"}">✓</button>
+                  <button onclick="setAttendance('${e(sid)}','${e(m.id)}','A')" class="w-8 h-8 rounded-lg font-black text-sm transition ${st === "A" ? "bg-red-500 text-white" : "bg-canvas-panel border border-canvas-border text-slate-500 hover:text-red-400"}">✕</button>
+                </div>
+              </div>`;
+            }).join("")}
+          </div>` : `<div class="text-[11px] font-mono text-slate-500">No members yet.</div>`}
+        </div>`;
+    }
+
+    function setAttendance(sid, mid, val) {
+      attendance[sid] = attendance[sid] || {};
+      if (attendance[sid][mid] === val) delete attendance[sid][mid];
+      else attendance[sid][mid] = val;
+      saveState();
+      renderAttendancePanel(sid);
+    }
+
+    function markAllAttendance(sid, val, onlyUnmarked) {
+      attendance[sid] = attendance[sid] || {};
+      members.forEach((m) => { if (!onlyUnmarked || !attendance[sid][m.id]) attendance[sid][m.id] = val; });
+      saveState();
+      renderAttendancePanel(sid);
+    }
+
+    function clearAttendance(sid) {
+      if (!confirm("Clear all attendance marks for this session?")) return;
+      delete attendance[sid];
+      saveState();
+      renderAttendancePanel(sid);
+    }
+
+    function localAttendanceFor(memberId) {
+      let present = 0, absent = 0;
+      const absences = [];
+      [...sessions].sort((a, b) => String(a.dateISO).localeCompare(String(b.dateISO))).forEach((x) => {
+        const st = (attendance[x.id] || {})[memberId];
+        if (st === "P") present++;
+        else if (st === "A") { absent++; absences.push({ title: x.title, dateISO: x.dateISO }); }
+      });
+      return { present, absent, total: present + absent, absences };
+    }
+
+    function renderSessionsBase() {
       const list = document.getElementById("sessionsList");
       if (!list) return;
       document.getElementById("sessionsAdminBox")?.classList.toggle("hidden", !boardUnlocked);
@@ -1644,6 +1760,7 @@
             : "";
           const admin = boardUnlocked
             ? `<div class="flex gap-1.5">
+                 <button onclick="toggleAttendancePanel('${escSession(x.id)}')" class="text-emerald-400 hover:bg-emerald-500/10 font-mono text-[11px] font-bold px-2.5 py-1.5 rounded-lg transition">📋 Attendance</button>
                  <button onclick="editSession('${escSession(x.id)}')" class="text-canvas-gold hover:bg-canvas-gold/10 font-mono text-[11px] font-bold px-2.5 py-1.5 rounded-lg transition">✎ Edit</button>
                  <button onclick="deleteSession('${escSession(x.id)}')" class="text-red-400 hover:bg-red-500/10 font-mono text-[11px] font-bold px-2.5 py-1.5 rounded-lg transition">✕ Delete</button>
                </div>`
@@ -1683,6 +1800,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-2 md:justify-end">${link}${pdfBtn}${admin}</div>
               <div id="pdf-view-${escSession(x.id)}" class="hidden w-full md:basis-full"></div>
+              <div id="att-view-${escSession(x.id)}" class="hidden w-full md:basis-full"></div>
               ${feedbackBlock}
             </div>`;
         })
@@ -1797,6 +1915,8 @@
       const x = sessions.find((s) => s.id === id);
       if (!x || !confirm(`Delete "${x.title}"?`)) return;
       sessions = sessions.filter((s) => s.id !== id);
+      delete attendance[id];
+      openAttendance.delete(id);
       saveState();
       renderSessions();
       showToast("Session deleted", "🗑");
@@ -2246,25 +2366,13 @@
       if (lookupTaskSel) {
         const prevLookup = lookupTaskSel.value || "ALL";
         const escL = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-        lookupTaskSel.innerHTML = `<option value="ALL">📚 All my tasks &amp; feedback (all cycles)</option>` +
+        lookupTaskSel.innerHTML = `<option value="ALL">📚 Everything (tasks + team feedback)</option><option value="TEAM">👥 Team feedback only</option><option value="ATT">📅 Attendance only</option>` +
           allSubmitTasks().map((t) => `<option value="${escL(t.id)}">${escL(taskLabel(t))}</option>`).join("");
-        lookupTaskSel.value = prevLookup === "ALL" || allSubmitTasks().some((t) => t.id === prevLookup) ? prevLookup : "ALL";
+        lookupTaskSel.value = prevLookup === "ALL" || prevLookup === "TEAM" || prevLookup === "ATT" || allSubmitTasks().some((t) => t.id === prevLookup) ? prevLookup : "ALL";
       }
       if (boardTaskSel) {
         boardTaskSel.innerHTML = taskOptionsHtml;
         boardTaskSel.value = activeBoardGradeTaskId;
-      }
-
-      // Member Dropdown in Submit Page shows Member Name ONLY (No Secret Code)
-      const memDrop = document.getElementById("submitMemberDropdown");
-      if (memDrop) {
-        const currentMemId = memDrop.value;
-        memDrop.innerHTML =
-          '<option value="">Choose your name...</option>' +
-          members.map((m) => `<option value="${m.id}">${m.name}</option>`).join("");
-        if (currentMemId && members.some((m) => m.id === currentMemId)) {
-          memDrop.value = currentMemId;
-        }
       }
 
       updateSubmitSceneUI();
@@ -2294,10 +2402,7 @@
       if (ptsEl) ptsEl.classList.add("hidden"); // members do not see the score scale
 
       tickDeadlineClock();
-      const currentMemberId = document.getElementById("submitMemberDropdown")?.value || "";
-      if (currentMemberId) {
-        handleSubmitMemberDropdown(currentMemberId);
-      }
+      if ((document.getElementById("submitCodeInput")?.value || "").trim()) verifySubmitCode();
     }
 
     function handleTaskSelectChange(taskId) {
@@ -2322,30 +2427,37 @@
       sel.value = activeSubmitTaskId;
     }
 
-    function handleSubmitMemberDropdown(memberId) {
+    // العضو بيسلّم بكوده السري: بنتأكد منه ونعرض اسمه وهل سلّم قبل كده
+    let _verifyTimer = null, _verifySeq = 0;
+    function handleSubmitCodeInput() {
+      clearTimeout(_verifyTimer);
+      _verifyTimer = setTimeout(verifySubmitCode, 500);
+    }
+
+    async function verifySubmitCode() {
       const bar = document.getElementById("submitVerifiedMemberBar");
       const nameEl = document.getElementById("verifiedMemberName");
       const resubmitBox = document.getElementById("resubmitAlertBox");
-
-      const member = members.find((m) => m.id === memberId);
-      if (!member) {
-        if (bar) bar.classList.add("hidden");
-        if (resubmitBox) resubmitBox.classList.add("hidden");
-        return;
+      const code = (document.getElementById("submitCodeInput")?.value || "").trim().toUpperCase();
+      const hide = () => { bar?.classList.add("hidden"); resubmitBox?.classList.add("hidden"); };
+      if (code.length < 3) { hide(); return; }
+      const seq = ++_verifySeq;
+      let name = null, has = false;
+      if (API_URL) {
+        try {
+          const r = await api({ action: "whoami", code, taskId: activeSubmitTaskId });
+          if (seq !== _verifySeq) return;
+          if (r.ok) { name = r.name; has = r.hasSubmission; }
+          else if (r.error === "too_many_attempts") showToast("Too many wrong codes — wait 10 minutes", "!");
+        } catch (e) { return; }
+      } else {
+        const m = members.find((x) => String(x.code).toUpperCase() === code);
+        if (m) { name = m.name; has = submissions.some((x) => x.taskId === activeSubmitTaskId && (x.memberId === m.id || x.memberCode === m.code) && x.driveLink); }
       }
-
-      if (nameEl) nameEl.textContent = member.name;
-      if (bar) bar.classList.remove("hidden");
-
-      const existing = submissions.find(
-        (s) =>
-          s.taskId === activeSubmitTaskId &&
-          (s.memberId === member.id || s.memberCode === member.code) &&
-          s.driveLink
-      );
-      if (resubmitBox) {
-        resubmitBox.classList.toggle("hidden", !existing);
-      }
+      if (!name) { hide(); return; }
+      if (nameEl) nameEl.textContent = name;
+      bar?.classList.remove("hidden");
+      resubmitBox?.classList.toggle("hidden", !has);
     }
 
     function validateDriveUrlLive(url) {
@@ -2375,11 +2487,15 @@
         return;
       }
 
-      const memberId = document.getElementById("submitMemberDropdown")?.value || "";
-      const member = members.find((m) => m.id === memberId);
-      if (!member) {
-        showToast("Please select your name from the list", "!");
+      const codeRaw = (document.getElementById("submitCodeInput")?.value || "").trim().toUpperCase();
+      if (!codeRaw) {
+        showToast("Please enter your private Secret Code", "!");
         return;
+      }
+      let member = null;
+      if (!API_URL) {
+        member = members.find((m) => String(m.code).toUpperCase() === codeRaw);
+        if (!member) { showToast("Invalid Secret Code", "✕"); return; }
       }
 
       const driveUrl = document.getElementById("submitDriveUrlInput")?.value.trim() || "";
@@ -2402,13 +2518,14 @@
       let ok = false;
       try {
         if (API_URL) {
-          const r = await api({ action: "submit", taskId: task.id, memberId: member.id, driveLink: driveUrl, note });
+          const r = await api({ action: "submit", taskId: task.id, code: codeRaw, driveLink: driveUrl, note });
           if (!r.ok) {
-            const msgs = { locked: "Submissions are locked for this task", bad_link: "Invalid Google Drive link", busy: "Server busy — try again" };
+            const msgs = { locked: "Submissions are locked for this task", bad_link: "Invalid Google Drive link", busy: "Server busy — try again", invalid_code: "Invalid Secret Code", too_many_attempts: "Too many wrong codes — wait 10 minutes", member_not_found: "Invalid Secret Code" };
             showToast(msgs[r.error] || "Submission failed: " + r.error, "✕");
             return;
           }
           nowStr = r.timestamp;
+          member = { id: r.memberId, name: r.memberName, code: codeRaw };
           // نعكس التسليم محلياً عشان رسالة "تم التسليم قبل كده" تظهر
           if (!submissions.some((x) => x.taskId === task.id && x.memberId === member.id)) {
             submissions.push({ taskId: task.id, memberId: member.id, driveLink: "1" });
@@ -2445,7 +2562,7 @@
 
       document.getElementById("submitDriveUrlInput").value = "";
       document.getElementById("submitNoteInput").value = "";
-      handleSubmitMemberDropdown(member.id);
+      verifySubmitCode();
       showToast(`Submission saved for ${member.name}`);
     }
 
@@ -2461,11 +2578,17 @@
     // كل تاسكات العضو (كل الدورات، مفتوحة أو مقفولة) مع الفيدباك
     async function lookupAllTasksGrades(codeRaw, resBox, taskKey) {
       let data = null;
+      let teamData = null;
       if (API_URL) {
         resBox.innerHTML = '<div class="text-center text-xs font-mono text-slate-400 p-5">⏳ Checking…</div>';
         try {
-          const r = await api({ action: "gradeAll", code: codeRaw });
-          if (r.ok) data = r;
+          let r = await api({ action: "gradeAll", code: codeRaw });
+          if (!r.ok && r.error === "invalid_code") {
+            const r2 = await api({ action: "teamGrade", code: codeRaw });
+            if (r2.ok) { teamData = r2.team; r = { ok: true, _team: true }; }
+            else if (r2.error !== "invalid_code") r = r2;
+          }
+          if (r.ok) { if (!r._team) data = r; }
           else if (r.error !== "invalid_code") {
             showToast(r.error === "unknown_action" ? "Backend is the OLD version — deploy the new Code.gs" : "Server error: " + r.error, "✕");
             resBox.innerHTML = "";
@@ -2490,6 +2613,27 @@
             }]
           };
         }
+        if (data) {
+          const me = members.find((x) => x.code.toUpperCase() === codeRaw);
+          data.attendance = localAttendanceFor(me.id);
+          data.teams = teams.filter((t) => (t.memberIds || []).includes(me.id)).map((t) => ({ name: t.name, feedback: t.feedback || "", myFeedback: (t.memberFeedback || {})[me.id] || "", evaluator: t.evaluator || "" }));
+        } else {
+          const tm = teams.find((t) => String(t.code).toUpperCase() === codeRaw);
+          if (tm) teamData = { name: tm.name, feedback: tm.feedback || "", evaluator: tm.evaluator || "", members: (tm.memberIds || []).map((id) => (members.find((x) => x.id === id) || {}).name).filter(Boolean) };
+        }
+      }
+      if (!data && teamData) {
+        resBox.innerHTML = `
+          <div class="bg-canvas-bg border-2 border-canvas-gold rounded-2xl p-5 space-y-3">
+            <div class="text-xs font-mono text-slate-400">VERIFIED TEAM</div>
+            <div class="text-lg font-extrabold text-white">👥 ${escSession(teamData.name)}</div>
+            ${teamData.members && teamData.members.length ? `<div class="text-[11px] font-mono text-slate-400">Members: <span class="text-slate-200">${teamData.members.map(escSession).join(" • ")}</span></div>` : ""}
+            <div class="bg-canvas-panel border border-canvas-border rounded-xl p-3">
+              <div class="text-[10px] font-mono uppercase text-canvas-blue font-bold mb-1">Team Feedback${teamData.evaluator ? " — " + escSession(teamData.evaluator) : ""}</div>
+              <p class="text-xs sm:text-sm text-slate-200 leading-relaxed whitespace-pre-line">${teamData.feedback ? escSession(teamData.feedback) : "No team feedback yet — awaiting Board evaluation."}</p>
+            </div>
+          </div>`;
+        return;
       }
       if (!data) {
         resBox.innerHTML = `
@@ -2499,7 +2643,7 @@
           </div>`;
         return;
       }
-      if (taskKey && taskKey !== "ALL") {
+      if (taskKey && taskKey !== "ALL" && taskKey !== "TEAM" && taskKey !== "ATT") {
         data.groups = data.groups
           .map((g) => ({ ...g, tasks: g.tasks.filter((t) => (g.archived ? "ARC:" + g.archiveId + ":" + t.id : t.id) === taskKey) }))
           .filter((g) => g.tasks.length);
@@ -2526,13 +2670,41 @@
             ${t.driveLink && /^https?:\/\//i.test(t.driveLink) && t.driveLink !== "1" ? `<a href="${escSession(t.driveLink)}" target="_blank" rel="noopener noreferrer" class="inline-block font-mono text-[11px] font-bold text-canvas-blue hover:underline">Open submitted Drive link ↗</a>` : ""}
           </div>`;
       };
+      const showTeams = !taskKey || taskKey === "ALL" || taskKey === "TEAM";
+      const showAtt = !taskKey || taskKey === "ALL" || taskKey === "ATT";
+      const showTasks = taskKey !== "TEAM" && taskKey !== "ATT";
+      const att = data.attendance;
+      const attHtml = att ? `
+        <div class="bg-canvas-panel border border-canvas-border rounded-xl p-4 space-y-2">
+          <div class="font-mono text-[11px] font-bold uppercase text-canvas-gold">📅 Attendance</div>
+          ${att.total
+            ? `<div class="text-xs text-slate-300">Attended <strong class="text-emerald-400">${att.present}</strong> of <strong class="text-white">${att.total}</strong> sessions • Absent <strong class="text-red-400">${att.absent}</strong></div>`
+            : `<div class="text-xs text-slate-400">No attendance recorded yet.</div>`}
+          ${att.absences.length
+            ? att.absences.map((a) => `<div class="flex items-center gap-2 text-xs bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-1.5"><span class="text-red-400 font-black">✕</span><span class="text-slate-200">${escSession(a.title)}</span><span class="font-mono text-[10px] text-slate-400 ml-auto">${escSession(a.dateISO)}</span></div>`).join("")
+            : att.total ? `<div class="text-xs text-emerald-400">No absences 🎉</div>` : ""}
+        </div>` : "";
+      const teamsHtml = (data.teams || []).map((t) => `
+        <div class="bg-canvas-panel border border-canvas-gold/50 rounded-xl p-4 space-y-2.5">
+          <div class="font-mono text-[11px] font-bold uppercase text-canvas-gold">👥 Team: ${escSession(t.name)}</div>
+          <div class="bg-canvas-bg border border-canvas-border rounded-lg p-3">
+            <div class="text-[10px] font-mono uppercase text-canvas-blue font-bold mb-1">Team Feedback</div>
+            <p class="text-xs text-slate-200 leading-relaxed whitespace-pre-line">${t.feedback ? escSession(t.feedback) : "No team feedback yet."}</p>
+          </div>
+          <div class="bg-canvas-bg border border-canvas-border rounded-lg p-3">
+            <div class="text-[10px] font-mono uppercase text-canvas-blue font-bold mb-1">Your performance in the team${t.evaluator ? " — " + escSession(t.evaluator) : ""}</div>
+            <p class="text-xs text-slate-200 leading-relaxed whitespace-pre-line">${t.myFeedback ? escSession(t.myFeedback) : "No personal feedback yet."}</p>
+          </div>
+        </div>`).join("");
       resBox.innerHTML = `
         <div class="space-y-4">
           <div class="bg-canvas-bg border-2 border-canvas-gold rounded-2xl p-4">
             <div class="text-xs font-mono text-slate-400">VERIFIED VIDEO TEAM MEMBER</div>
             <div class="text-lg font-extrabold text-white">${escSession(data.member.name)}</div>
           </div>
-          ${data.groups.filter((g) => g.tasks.length).map((g) => `
+          ${showTeams ? teamsHtml : ""}
+          ${showAtt ? attHtml : ""}
+          ${!showTasks ? "" : data.groups.filter((g) => g.tasks.length).map((g) => `
             <div class="space-y-2">
               <div class="font-mono text-[11px] font-bold uppercase text-canvas-gold">${g.archived ? "🗄" : "📆"} ${escSession(g.cycle)}</div>
               ${g.tasks.map(card).join("")}
@@ -2663,6 +2835,8 @@
           submissions = st.submissions || [];
           sessions = st.sessions || [];
           sessionFeedbacks = st.feedbacks || [];
+          teams = st.teams || [];
+          attendance = st.attendance || {};
           memories = st.memories || [];
           pillarScores = st.pillarScores || {};
           pillarSubColumns = st.pillarSubColumns || {};
@@ -2690,6 +2864,9 @@
       boardUnlocked = false;
       boardPasswordSession = "";
       sessionFeedbacks = [];
+      teams = [];
+      attendance = {};
+      openAttendance.clear();
       resetSessionForm();
       resetMemoryForm();
       renderSessions();
@@ -2894,8 +3071,191 @@
       downloadCSVFile("Enactus_Video_Cumulative_All_Cycles.csv", headers, rows);
     }
 
+    // -----------------------------------------------------------------
+    // TEAMS (Board): teams, member assignment, team score, team feedback, member-in-team feedback
+    // -----------------------------------------------------------------
+    function genTeamCode() {
+      let c, tries = 0;
+      do {
+        c = "TEAM-" + Math.floor(1000 + Math.random() * 9000);
+        tries++;
+      } while ((teams.some((t) => t.code === c) || members.some((m) => String(m.code).toUpperCase() === c)) && tries < 50);
+      return c;
+    }
+
+    function teamEl(id) { return document.getElementById(id); }
+
+    function collectTeam(t) {
+      if (!teamEl("tm-name-" + t.id)) return;
+      t.name = teamEl("tm-name-" + t.id).value.trim() || t.name;
+      const code = teamEl("tm-code-" + t.id).value.trim().toUpperCase();
+      if (code) t.code = code;
+      const sc = teamEl("tm-score-" + t.id).value.trim();
+      t.score = sc === "" ? null : Number(sc);
+      t.feedback = teamEl("tm-fb-" + t.id).value.trim();
+      t.memberFeedback = t.memberFeedback || {};
+      (t.memberIds || []).forEach((mid) => {
+        const el = teamEl(`tm-mfb-${t.id}-${mid}`);
+        if (el) t.memberFeedback[mid] = el.value.trim();
+      });
+    }
+
+    function collectAllTeams() { teams.forEach(collectTeam); }
+
+    function setTeamCount() {
+      const n = Math.max(0, Math.min(30, parseInt(teamEl("teamCountInput").value, 10) || 0));
+      collectAllTeams();
+      if (n < teams.length) {
+        const extra = teams.slice(n);
+        const used = extra.some((t) => (t.memberIds || []).length || t.feedback || t.score !== null);
+        if (used && !confirm(`Remove ${extra.length} team(s) with their members, feedback and scores?`)) { renderTeamsPanel(); return; }
+        teams = teams.slice(0, n);
+      }
+      while (teams.length < n) {
+        teams.push({ id: "TM-" + Date.now().toString(36) + teams.length, name: "Team " + (teams.length + 1), code: genTeamCode(), memberIds: [], score: null, feedback: "", memberFeedback: {}, evaluator: "" });
+      }
+      saveState();
+      renderTeamsPanel();
+      showToast(`${n} team(s)`, "👥");
+    }
+
+    function saveTeam(teamId) {
+      const t = teams.find((x) => x.id === teamId);
+      if (!t) return;
+      collectTeam(t);
+      if (t.score !== null && (isNaN(t.score) || t.score < 0 || t.score > 100)) { showToast("Team score must be between 0 and 100", "!"); return; }
+      if (teams.some((x) => x.id !== t.id && x.code === t.code) || members.some((m) => String(m.code).toUpperCase() === t.code)) {
+        showToast("This code is already used by another team or member", "!");
+        return;
+      }
+      t.evaluator = document.getElementById("boardActiveEvaluator")?.value || "Board";
+      saveState();
+      renderTeamsPanel();
+      showToast(`Saved ${t.name}`, "👥");
+    }
+
+    function regenTeamCode(teamId) {
+      const t = teams.find((x) => x.id === teamId);
+      if (!t) return;
+      collectTeam(t);
+      t.code = genTeamCode();
+      saveState();
+      renderTeamsPanel();
+    }
+
+    function deleteTeam(teamId) {
+      const t = teams.find((x) => x.id === teamId);
+      if (!t || !confirm(`Delete "${t.name}"?`)) return;
+      collectAllTeams();
+      teams = teams.filter((x) => x.id !== teamId);
+      saveState();
+      renderTeamsPanel();
+      showToast("Team deleted", "🗑");
+    }
+
+    function addMemberToTeam(teamId) {
+      const t = teams.find((x) => x.id === teamId);
+      const sel = teamEl("tm-add-" + teamId);
+      if (!t || !sel || !sel.value) { showToast("Choose a member first", "!"); return; }
+      collectAllTeams();
+      t.memberIds = t.memberIds || [];
+      if (!t.memberIds.includes(sel.value)) t.memberIds.push(sel.value);
+      saveState();
+      renderTeamsPanel();
+    }
+
+    function removeMemberFromTeam(teamId, memberId) {
+      const t = teams.find((x) => x.id === teamId);
+      if (!t) return;
+      collectAllTeams();
+      t.memberIds = (t.memberIds || []).filter((id) => id !== memberId);
+      if (t.memberFeedback) delete t.memberFeedback[memberId];
+      saveState();
+      renderTeamsPanel();
+    }
+
+    function renderTeamsPanel() {
+      const list = teamEl("teamsList");
+      if (!list) return;
+      const cnt = teamEl("teamCountInput");
+      if (cnt && document.activeElement !== cnt) cnt.value = teams.length;
+      if (!teams.length) {
+        list.innerHTML = `<div class="xl:col-span-2 text-center text-xs font-mono text-slate-400 py-8 border border-dashed border-canvas-border rounded-xl">No teams yet. Enter the number of teams above and press <strong class="text-slate-200">Set Teams</strong>.</div>`;
+        return;
+      }
+      const assigned = new Set();
+      teams.forEach((t) => (t.memberIds || []).forEach((id) => assigned.add(id)));
+      const free = members.filter((m) => !assigned.has(m.id));
+      const e = escSession;
+      list.innerHTML = teams.map((t) => {
+        const ms = (t.memberIds || []).map((id) => members.find((m) => m.id === id)).filter(Boolean);
+        return `
+          <div class="bg-canvas-bg border border-canvas-gold/30 rounded-2xl p-4 space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div class="sm:col-span-5">
+                <label class="block text-[10px] font-mono text-slate-400 mb-1">Team name</label>
+                <input id="tm-name-${e(t.id)}" type="text" maxlength="60" value="${e(t.name)}" class="w-full bg-canvas-panel border border-canvas-border focus:border-canvas-gold rounded-xl px-3 py-2 text-sm font-bold text-white focus:outline-none" />
+              </div>
+              <div class="sm:col-span-4">
+                <label class="block text-[10px] font-mono text-slate-400 mb-1">Team code (private)</label>
+                <div class="flex gap-1">
+                  <input id="tm-code-${e(t.id)}" type="text" value="${e(t.code)}" class="w-full bg-canvas-panel border border-canvas-gold/40 focus:border-canvas-gold rounded-xl px-3 py-2 text-xs font-mono font-bold text-canvas-gold uppercase focus:outline-none" />
+                  <button onclick="regenTeamCode('${e(t.id)}')" title="Random code" class="px-2.5 rounded-xl bg-canvas-panel border border-canvas-border text-slate-300 hover:text-white">🎲</button>
+                </div>
+              </div>
+              <div class="sm:col-span-3">
+                <label class="block text-[10px] font-mono text-slate-400 mb-1">Team evaluation (/100)</label>
+                <input id="tm-score-${e(t.id)}" type="number" min="0" max="100" step="0.5" placeholder="—" value="${t.score === null || t.score === undefined ? "" : e(t.score)}" class="w-full bg-canvas-panel border border-canvas-border focus:border-canvas-gold rounded-xl px-3 py-2 text-xs font-mono font-bold text-canvas-gold focus:outline-none" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-[10px] font-mono text-slate-400 mb-1">👥 Team feedback (seen with the team code)</label>
+              <textarea id="tm-fb-${e(t.id)}" rows="2" maxlength="1000" placeholder="Feedback for the whole team..." class="w-full bg-canvas-panel border border-canvas-border focus:border-canvas-gold rounded-xl px-3 py-2 text-xs text-white focus:outline-none">${e(t.feedback || "")}</textarea>
+            </div>
+            <div class="space-y-2">
+              <div class="text-[10px] font-mono uppercase text-canvas-blue font-bold">Members (${ms.length}) — feedback on each member's performance in this team</div>
+              ${ms.map((m) => `
+                <div class="bg-canvas-panel border border-canvas-border rounded-xl p-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="text-xs font-bold text-white">${e(m.name)}</span>
+                      <span class="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-canvas-bg text-canvas-gold border border-canvas-border">${e(m.code)}</span>
+                    </div>
+                    <button onclick="removeMemberFromTeam('${e(t.id)}','${e(m.id)}')" class="text-red-400 hover:bg-red-500/10 font-mono text-[11px] px-2 py-1 rounded-lg">✕</button>
+                  </div>
+                  <textarea id="tm-mfb-${e(t.id)}-${e(m.id)}" rows="2" maxlength="1000" placeholder="Feedback on ${e(m.name)}'s performance in the team..." class="w-full bg-canvas-bg border border-canvas-border focus:border-canvas-gold rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none">${e((t.memberFeedback || {})[m.id] || "")}</textarea>
+                </div>`).join("") || `<div class="text-[11px] font-mono text-slate-500">No members in this team yet.</div>`}
+              <div class="flex gap-2">
+                <select id="tm-add-${e(t.id)}" class="flex-1 bg-canvas-panel border border-canvas-border focus:border-canvas-gold rounded-xl px-3 py-2 text-xs text-white focus:outline-none">
+                  <option value="">${free.length ? "Add a member…" : "No unassigned members"}</option>
+                  ${free.map((m) => `<option value="${e(m.id)}">${e(m.name)} — ${e(m.code)}</option>`).join("")}
+                </select>
+                <button onclick="addMemberToTeam('${e(t.id)}')" class="bg-canvas-blue/15 hover:bg-canvas-blue hover:text-canvas-bg text-canvas-blue border border-canvas-blue/40 font-mono text-xs font-bold px-3 py-2 rounded-xl transition">+ Add</button>
+              </div>
+            </div>
+            <div class="flex justify-between items-center pt-1">
+              <button onclick="deleteTeam('${e(t.id)}')" class="text-red-400 hover:bg-red-500/10 font-mono text-[11px] font-bold px-2.5 py-1.5 rounded-lg transition">Delete team</button>
+              <button onclick="saveTeam('${e(t.id)}')" class="bg-canvas-gold hover:bg-amber-400 text-canvas-bg font-extrabold text-xs px-5 py-2 rounded-xl transition shadow">💾 Save Team</button>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function exportTeamsExcel() {
+      collectAllTeams();
+      const headers = ["Team", "Team Code", "Team Score (/100)", "Team Feedback", "Member", "Member Code", "Member Feedback in Team", "Evaluator"];
+      const rows = [];
+      teams.forEach((t) => {
+        const ms = (t.memberIds || []).map((id) => members.find((m) => m.id === id)).filter(Boolean);
+        if (!ms.length) rows.push([t.name, t.code, t.score ?? "", t.feedback || "", "", "", "", t.evaluator || ""]);
+        ms.forEach((m) => rows.push([t.name, t.code, t.score ?? "", t.feedback || "", m.name, m.code, (t.memberFeedback || {})[m.id] || "", t.evaluator || ""]));
+      });
+      downloadCSVFile("Enactus_Video_Teams_Evaluation.csv", headers, rows);
+      showToast("Exported Teams to Excel", "📊");
+    }
+
     function switchBoardTab(tabKey) {
-      const tabs = ["grading", "matrix", "rankings", "tasks", "roster", "security", "cycles"];
+      const tabs = ["grading", "matrix", "rankings", "tasks", "roster", "security", "cycles", "teams"];
       tabs.forEach((k) => {
         const panel = document.getElementById(`bpanel-${k}`);
         const btn = document.getElementById(`btab-${k}`);
@@ -2919,6 +3279,7 @@
       renderUnlimitedTasksManager();
       renderRosterTable();
       renderCyclesPanel();
+      renderTeamsPanel();
     }
 
     async function updateBoardPassword() {
@@ -3358,6 +3719,7 @@
     function removeMemberFromRoster(memberId) {
       const target = members.find((m) => m.id === memberId || m.code === memberId);
       members = members.filter((m) => m.id !== memberId && m.code !== memberId);
+      if (target) teams.forEach((t) => { t.memberIds = (t.memberIds || []).filter((id) => id !== target.id); if (t.memberFeedback) delete t.memberFeedback[target.id]; });
       saveState();
       refreshAllSelectorsAndViews();
       showToast(`Removed ${target ? target.name : memberId}`);
