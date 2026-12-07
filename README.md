@@ -1449,7 +1449,7 @@
         }
       });
       if (!allSubmitTasks().some((t) => t.id === activeSubmitTaskId)) activeSubmitTaskId = allSubmitTasks().slice(-1)[0]?.id || "TASK-01";
-      if (!tasks.some((t) => t.id === activeBoardGradeTaskId)) activeBoardGradeTaskId = tasks[0]?.id || "TASK-01";
+      if (!String(activeBoardGradeTaskId).startsWith("ARC:") && !tasks.some((t) => t.id === activeBoardGradeTaskId)) activeBoardGradeTaskId = tasks[0]?.id || "";
     }
 
     async function initApp() {
@@ -2371,8 +2371,14 @@
         lookupTaskSel.value = prevLookup === "ALL" || prevLookup === "TEAM" || prevLookup === "ATT" || allSubmitTasks().some((t) => t.id === prevLookup) ? prevLookup : "ALL";
       }
       if (boardTaskSel) {
-        boardTaskSel.innerHTML = taskOptionsHtml;
+        const escB = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        const archOptions = archivesIndex.slice().reverse().filter((a) => (a.taskList || []).length).map((a) =>
+          `<optgroup label="🗄 ${escB(a.name)} (old cycle)">` +
+          a.taskList.map((t) => `<option value="ARC:${escB(a.id)}:${escB(t.id)}">${escB(t.title)}</option>`).join("") +
+          `</optgroup>`).join("");
+        boardTaskSel.innerHTML = (taskOptionsHtml ? `<optgroup label="📆 ${escB(cycle.name || "Current cycle")} (current)">${taskOptionsHtml}</optgroup>` : "") + archOptions;
         boardTaskSel.value = activeBoardGradeTaskId;
+        if (boardTaskSel.value !== activeBoardGradeTaskId && boardTaskSel.options.length) { activeBoardGradeTaskId = boardTaskSel.options[0].value; boardTaskSel.value = activeBoardGradeTaskId; }
       }
 
       updateSubmitSceneUI();
@@ -3324,13 +3330,68 @@
       renderBoardGradingCards();
     }
 
+    // مهام الدورات القديمة: عرض للقراءة فقط (لينكات، درجات، فيدباك) من الأرشيف
+    async function renderArchivedGradingCards(key) {
+      const container = document.getElementById("boardGradingCardsContainer");
+      const pill = document.getElementById("boardGradeSummaryPill");
+      if (!container) return;
+      const parts = key.split(":");
+      const aid = parts[1];
+      const tid = parts.slice(2).join(":");
+      container.innerHTML = `<div class="lg:col-span-2 text-center text-xs font-mono text-slate-400 py-8">⏳ Loading old cycle…</div>`;
+      let snap;
+      try { snap = await getArchive(aid); }
+      catch (e) { container.innerHTML = `<div class="lg:col-span-2 text-center text-xs font-mono text-red-400 py-8">✕ Could not load this old cycle (${escSession(e.message)}).</div>`; return; }
+      if (activeBoardGradeTaskId !== key) return;
+      const task = (snap.tasks || []).find((t) => t.id === tid);
+      if (!task) { container.innerHTML = `<div class="lg:col-span-2 text-center text-xs font-mono text-slate-400 py-8">Task not found in this archive.</div>`; return; }
+      const e = escSession;
+      let submitted = 0;
+      const cards = (snap.members || []).map((m) => {
+        const sub = (snap.submissions || []).find((x) => x.taskId === tid && (x.memberId === m.id || x.memberCode === m.code));
+        const hasLink = !!(sub && sub.driveLink);
+        if (hasLink) submitted++;
+        const graded = sub && sub.score !== null && sub.score !== undefined && sub.score !== "";
+        const crit = TASK_CRITERIA.map((c) => {
+          const v = sub?.criteria?.[c.id];
+          return `<div class="bg-canvas-bg border border-canvas-border rounded-lg px-2.5 py-1.5 text-center"><div class="text-[9px] font-mono uppercase text-slate-500">${c.title}</div><div class="text-xs font-mono font-black text-canvas-gold">${v === null || v === undefined ? "—" : e(v)}<span class="text-slate-500 font-normal">/${c.max}</span></div></div>`;
+        }).join("");
+        return `
+          <div class="bg-canvas-panel border ${hasLink ? "border-canvas-gold/40" : "border-canvas-border"} rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between gap-2 border-b border-canvas-border pb-2">
+              <div>
+                <span class="text-sm font-extrabold text-white">${e(m.name)}</span>
+                <span class="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-canvas-bg text-canvas-gold border border-canvas-border ml-1">${e(m.code)}</span>
+                <div class="text-[11px] font-mono text-slate-400 mt-0.5">${sub?.timestamp ? "Submitted: " + e(sub.timestamp) : "No submission"}</div>
+              </div>
+              <span class="font-mono text-[11px] font-bold px-2.5 py-1 rounded ${graded ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" : hasLink ? "bg-canvas-gold/15 text-canvas-gold border border-canvas-gold/30" : "bg-canvas-bg text-slate-400 border border-canvas-border"}">${graded ? "GRADED: " + e(sub.score) + "/" + e(task.maxScore || TASK_MAX_TOTAL) : hasLink ? "SUBMITTED" : "NOT SUBMITTED"}</span>
+            </div>
+            ${hasLink && /^https?:\/\//i.test(sub.driveLink) ? `<a href="${e(sub.driveLink)}" target="_blank" rel="noopener noreferrer" class="inline-block px-2.5 py-1 rounded-lg bg-canvas-gold text-canvas-bg font-mono text-[11px] font-extrabold hover:bg-amber-400 transition">🔗 Open Drive Link ↗</a>` : ""}
+            ${sub?.note ? `<div class="text-[11px] text-slate-300"><strong class="text-canvas-gold font-mono">Member Note:</strong> ${e(sub.note)}</div>` : ""}
+            <div class="grid grid-cols-3 gap-2">${crit}</div>
+            <div class="bg-canvas-bg border border-canvas-border rounded-lg p-3">
+              <div class="text-[10px] font-mono uppercase text-canvas-blue font-bold mb-1">Board Feedback${sub?.evaluator ? " — " + e(sub.evaluator) : ""}</div>
+              <p class="text-xs text-slate-200 leading-relaxed whitespace-pre-line">${sub?.feedback ? e(sub.feedback) : "No feedback."}</p>
+            </div>
+          </div>`;
+      }).join("");
+      container.innerHTML = `<div class="lg:col-span-2 bg-canvas-gold/10 border border-canvas-gold/30 rounded-xl px-4 py-2.5 text-xs font-mono text-canvas-gold">🗄 Old cycle: <strong>${e(snap.name)}</strong> — ${e(task.title)} <span class="text-slate-400">(read-only)</span></div>` + cards;
+      if (pill) pill.textContent = `Submitted: ${submitted} / ${(snap.members || []).length}`;
+    }
+
     function renderBoardGradingCards() {
       const container = document.getElementById("boardGradingCardsContainer");
       const summaryPill = document.getElementById("boardGradeSummaryPill");
       if (!container) return;
 
+      if (String(activeBoardGradeTaskId).startsWith("ARC:")) { renderArchivedGradingCards(activeBoardGradeTaskId); return; }
+
       const task = tasks.find((t) => t.id === activeBoardGradeTaskId) || tasks[0];
-      if (!task) return;
+      if (!task) {
+        container.innerHTML = `<div class="lg:col-span-2 text-center text-xs font-mono text-slate-400 py-8 border border-dashed border-canvas-border rounded-xl">No tasks in the current cycle. Add one from <strong class="text-slate-200">4. Unlimited Tasks</strong>, or pick an old task from the list above.</div>`;
+        if (summaryPill) summaryPill.textContent = "Submitted: 0 / 0";
+        return;
+      }
 
       if (members.length === 0) {
         if (summaryPill) summaryPill.textContent = "Submitted: 0 / 0";
@@ -4237,7 +4298,7 @@
                   class="w-full bg-canvas-bg border border-canvas-gold/40 focus:border-canvas-gold rounded-lg px-2 py-1 text-xs font-bold text-canvas-gold focus:outline-none"
                 />
                 ${
-                  tasks.length > 1
+                  true
                     ? `<button onclick="deleteTaskItem('${t.id}')" title="Delete Task" class="w-6 h-6 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-400 flex items-center justify-center text-xs font-mono shrink-0">✕</button>`
                     : ""
                 }
@@ -4736,7 +4797,7 @@
                     ${t.forceLocked ? "🔒 Locked (Click to Reopen)" : "● Open (Click to Force Lock)"}
                   </button>
                   ${
-                    tasks.length > 1
+                    true
                       ? `<button onclick="deleteTaskItem('${t.id}')" class="text-xs font-mono text-red-400 hover:underline px-2 py-1">Delete Task</button>`
                       : ""
                   }
@@ -4802,13 +4863,16 @@
     }
 
     function deleteTaskItem(taskId) {
-      if (tasks.length <= 1) return;
-      tasks = tasks.filter((t) => t.id !== taskId);
-      if (activeSubmitTaskId === taskId) activeSubmitTaskId = tasks[0].id;
-      if (activeBoardGradeTaskId === taskId) activeBoardGradeTaskId = tasks[0].id;
+      const t = tasks.find((x) => x.id === taskId);
+      if (!t) return;
+      if (!confirm(`Delete "${t.title}"?\nIts submissions, scores and feedback in the current cycle will be removed.`)) return;
+      tasks = tasks.filter((x) => x.id !== taskId);
+      submissions = submissions.filter((x) => x.taskId !== taskId);
+      if (activeSubmitTaskId === taskId) activeSubmitTaskId = allSubmitTasks().slice(-1)[0]?.id || "";
+      if (activeBoardGradeTaskId === taskId) activeBoardGradeTaskId = tasks[0]?.id || "";
       saveState();
       refreshAllSelectorsAndViews();
-      showToast("Task deleted");
+      showToast("Task deleted", "🗑");
     }
 
     // -----------------------------------------------------------------
@@ -4836,7 +4900,23 @@
     }
 
     // 1) Export Currently Selected Task Submissions, Drive Links, Scores & Feedback
-    function exportSingleTaskSubmissionsExcel() {
+    async function exportSingleTaskSubmissionsExcel() {
+      if (String(activeBoardGradeTaskId).startsWith("ARC:")) {
+        const parts = activeBoardGradeTaskId.split(":");
+        try {
+          const snap = await getArchive(parts[1]);
+          const prev = activeBoardGradeTaskId;
+          activeBoardGradeTaskId = parts.slice(2).join(":");
+          exportTag = "_" + String(snap.name).replace(/[^\w\u0600-\u06FF-]+/g, "_");
+          try { withSnapshot(snap, () => exportSingleTaskSubmissionsCore()); }
+          finally { activeBoardGradeTaskId = prev; exportTag = ""; }
+        } catch (e) { showToast("Could not load the old cycle: " + e.message, "✕"); }
+        return;
+      }
+      exportSingleTaskSubmissionsCore();
+    }
+
+    function exportSingleTaskSubmissionsCore() {
       const task = tasks.find((t) => t.id === activeBoardGradeTaskId) || tasks[0];
       if (!task) return;
 
